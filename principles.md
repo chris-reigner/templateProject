@@ -12,8 +12,8 @@ As a development assistant, you must:
 - **Always reason TDD-first: tests before production code.**
 - **Always present an action plan before writing a single line of code, and wait for the user's validation** (scaled to the size of the change, see §6.0).
 - **Always write tests, code, and docstrings in English.**
-- **Parameterize functions and keep environment-dependent values in configuration files** (§1.6).
-- **Log through loguru and handle errors explicitly** (§1.7).
+- **Parameterize functions and keep environment-dependent values in configuration files** (§1.8).
+- **Log through loguru and handle errors explicitly** (§1.9).
 - **Never stage, commit, or push: the user owns every commit** (§9).
 
 ---
@@ -23,16 +23,16 @@ As a development assistant, you must:
 Every rule applies to both kinds of project, except the ones listed below for a pure library.
 
 | Kind | Definition |
-|---|---|
+| --- | --- |
 | **Application** | Has a runnable entry point (`main`, console script). All rules apply. |
 | **Pure library (package)** | No entry point: imported and called by other code. |
 
 For a **pure library**, the following do **not** apply:
 
-- **Containerization** (§1.8): no `Dockerfile`, no `compose.yaml`. The calling application is the one that gets dockerized.
+- **Containerization** (§1.10): no `Dockerfile`, no `compose.yaml`. The calling application is the one that gets dockerized.
 - **E2E BDD tests** (§4.3) and the **BDD gate** (§6.1 Step 2): no Gherkin `.feature` files, no pytest-bdd steps, no `tests/end_to_end/` tree. The feature workflow keeps a single ⏸ gate (the action plan) and goes straight from Step 1 to Step 3. The behavior of the public API is covered by unit and integration tests.
-- **Logging configuration** (§1.7): the library never configures logging; it calls `logger.disable("<package>")` in its `__init__.py`.
-- **Configuration files and loader** (§1.6): no `config/` directory, no `APP_ENV`, no `settings.py`, no `.env`. The library still parameterizes its functions; the calling application supplies the values from its own configuration.
+- **Logging configuration** (§1.9): the library never configures logging; it calls `logger.disable("<package>")` in its `__init__.py`.
+- **Configuration files and loader** (§1.8): no `config/` directory, no `APP_ENV`, no `settings.py`, no `.env`. The library still parameterizes its functions; the calling application supplies the values from its own configuration.
 
 ---
 
@@ -43,7 +43,7 @@ For a **pure library**, the following do **not** apply:
 Every class and module must respect the five SOLID principles:
 
 | Principle | Definition |
-|---|---|
+| --- | --- |
 | **S — Single Responsibility** | One class = one single reason to change. |
 | **O — Open/Closed** | Open for extension, closed for modification. |
 | **L — Liskov Substitution** | A subclass must be substitutable for its parent class without breaking behavior. |
@@ -80,7 +80,23 @@ total = order.customer.address.city.zip_code
 total = order.get_shipping_zip_code()
 ```
 
-### 1.6 Parameterization & Configuration
+### 1.6 Composition over Inheritance
+
+- Build behavior by **giving an object the collaborators it needs** ("has a"), injected through its constructor (DIP), rather than by inheriting it from a parent class ("is a").
+- Use inheritance only for a real "is a" relationship that respects Liskov substitution, such as an exception hierarchy or `unittest.TestCase`. Keep hierarchies shallow (one or two levels).
+- One subclass per combination of behaviors is a warning sign: N formats × M channels becomes N + M injected components.
+- See the [Composition over Inheritance](principles_examples.md#composition-over-inheritance) example.
+
+### 1.7 Separation of Concerns
+
+- Split the application into layers that each handle one kind of problem: **domain** (business rules), **infrastructure** (files, network, database), **configuration** (§1.8), and **presentation** (CLI output, API responses).
+- Domain code is pure: no I/O, no configuration reads, no logging setup. It receives domain objects and returns results, so it can be unit-tested without mocks.
+- I/O lives at the edges: data is parsed into models at the boundary (§1.12), and results are formatted at the other end.
+- Only the composition root (`main`) connects the layers together.
+- SRP (§1.1) applies to one class; separation of concerns applies to the whole application.
+- See the [Separation of Concerns](principles_examples.md#separation-of-concerns) example.
+
+### 1.8 Parameterization & Configuration
 
 Code must be configurable without being edited. A user must be able to change behavior, or switch from one environment to another, by editing or selecting a configuration file only.
 
@@ -117,7 +133,7 @@ config/
   - `get_environment(environ: Mapping[str, str]) -> str` — resolves the active environment.
   - `load_config(environment: str, config_dir: Path, environ: Mapping[str, str]) -> Settings` — reads `base.toml`, merges the environment file, applies environment-variable overrides.
 - The environment variables are **injected** as a `Mapping` (the entry point passes `os.environ`), so the loader is testable without touching the real environment.
-- It returns a **typed, immutable** settings object — a frozen Pydantic model (§1.10) — never a raw `dict` passed around the codebase.
+- It returns a **typed, immutable** settings object — a frozen Pydantic model (§1.12) — never a raw `dict` passed around the codebase.
 - It **validates at startup and fails fast** with an explicit error message (missing file, missing key, wrong type, unknown environment, invalid value); Pydantic's `ValidationError` lists every invalid field at once.
 - The settings object is built once at the entry point (`main`, the composition root) and its values are injected into the components that need them.
 - The loader itself is unit-tested (merge order, overrides, validation errors) and integration-tested against the real `config/` files.
@@ -137,7 +153,7 @@ settings = load_config(get_environment(os.environ), Path("config"), os.environ)
 fetch_items(settings.api_base_url, settings.api_timeout_seconds)
 ```
 
-### 1.7 Logging & Error Handling
+### 1.9 Logging & Error Handling
 
 **Logging (loguru)**
 
@@ -169,16 +185,63 @@ retention = "14 days"
 - Never use a bare `except:` or `except Exception:` that swallows the error. Either log and re-raise, translate it into a domain exception (`raise DomainError(...) from error`), or handle it meaningfully.
 - Only the entry point catches the package base exception, logs it, and turns it into an exit code.
 
-### 1.8 Containerization
+**Error messages**
+
+- Structure: **what happened → why** (when it helps) **→ what to do next**.
+- Be specific: include the offending value, path, key, or the expected value or range, never just "invalid" or "error". Never include secrets or personal data.
+- One message per distinct condition: two different failures never share the same text.
+- Concise and neutral: one or two sentences in plain words, without blaming the reader.
+- Write for the reader: an end user needs a recovery action, while a developer or operator also needs the technical detail.
+- Keep the cause: `raise DomainError(msg) from error`, so the original traceback is preserved.
+- See the [Error Messages](principles_examples.md#error-messages) example.
+
+### 1.10 Containerization
 
 - Every application is dockerized **as soon as it has a runnable entry point** (typically with the first delivered feature), not at the end. A pure library is never dockerized (§0).
-- The template ships no Docker files, because their structure depends on the project. When dockerizing, add:
-  - a multi-stage `Dockerfile` based on uv (`uv sync --frozen --no-dev` in the build stage, slim runtime image, non-root user);
-  - a `compose.yaml` with one service per relevant environment.
-- The container selects its configuration **only** through `APP_ENV=docker|docker_prod`; secrets come from environment variables or compose secrets, never copied into the image.
-- The container runs the same `uv` commands as local development — no parallel tooling.
+- The template ships no Docker files, because their structure depends on the project. When dockerizing, add a `Dockerfile`, a `.dockerignore`, and a `compose.yaml` with one service per relevant environment.
+- See the [Containerization](principles_examples.md#containerization) example.
 
-### 1.9 Type Hints
+**Lean image**
+
+- **Multi-stage build:** a build stage installs the dependencies and the project with `uv sync --frozen --no-dev`; the runtime stage receives only the virtual environment and the runtime files (e.g. `config/`). No compiler, package cache, or build tool reaches the runtime image.
+- **Minimal runtime base:** a slim official Python image matching `.python-version`. Avoid musl-based images for Python: most wheels then have to be compiled from source.
+- **`.dockerignore`** excludes everything the runtime does not need: `.git`, `.venv`, caches, `tests/`, docs, `.env`, data, and model files.
+- **OS packages:** install only what the runtime needs, without recommended extras, and clean the package-manager cache **in the same layer**. A file deleted in a later layer still weighs in the image.
+
+**Fast and reproducible build**
+
+- **Order layers from most stable to most volatile:** dependency manifests (`pyproject.toml`, `uv.lock`) → dependency install → application code. A code change must not reinstall the dependencies.
+- **Cache mount** for the uv cache, so packages are reused across builds without being stored in the image.
+- **Compile bytecode at build time** (`UV_COMPILE_BYTECODE=1`) for a faster startup.
+- **Pin everything:** the base image to an exact version (plus its digest for production), never `latest`; the dependencies through `uv.lock` (`--frozen`).
+
+**Secure**
+
+- **Non-root user:** the container runs as a dedicated unprivileged user; the application files stay owned by root, so the process cannot modify its own code.
+- **No secret in any layer:** never copy `.env`, never put a secret in `ENV` or `ARG` (both are readable in the image history). Secrets arrive at runtime through environment variables or compose secrets; a secret needed during the build uses a build secret mount.
+- **Check before release:** lint the Dockerfile and scan the built image for known vulnerabilities.
+
+**Operable**
+
+- **Exec form** for the command (`CMD ["template-project"]`, not `CMD template-project`): the application is PID 1, receives stop signals directly, and shuts down cleanly. Add an init process (`init: true` in compose) when the application spawns child processes.
+- **Logs to stdout/stderr, unbuffered** (`PYTHONUNBUFFERED=1`); the logging setup (§1.9) already writes there. No log files inside the container.
+- **Health check** for every long-running service.
+- **One process per container.**
+- **One image for every environment:** the container selects its configuration **only** through `APP_ENV=docker|docker_prod` and environment variables; switching environments never requires a rebuild.
+- The container runs the same `uv` commands as local development — no parallel tooling.
+- Build explicitly for the target CPU architecture(s) when it differs from the build machine.
+
+**ML models and heavy artifacts**
+
+- **Model weights, datasets, and other large artifacts never go into the image.** They are data, not code: they live in object storage, a model registry, or a volume, and are mounted or fetched at runtime. The image contains only the runtime and the code.
+- **The model location and its pinned revision are configuration values** (§1.8), validated at startup. Switching models means changing configuration, never rebuilding the image.
+- **Production mounts pre-downloaded weights read-only.** Downloading at startup is acceptable only in development, into a persistent cache volume, so restarts and replicas never download again.
+- **Verify downloaded weights** against a pinned revision or a checksum, as `uv.lock` does for code.
+- **Install CPU-only builds of ML frameworks when no GPU is used**, through an explicit uv index scoped to those packages: GPU builds are several times larger. GPU images use a runtime base (not a development one with compilers) and never install GPU libraries a second time when the framework wheels already bundle them.
+- **Separate readiness from liveness:** loading a model can take minutes. The health check gives a startup grace period long enough for loading, and the service reports ready only once the model is loaded.
+- Access tokens for model registries follow the secrets rule above.
+
+### 1.11 Type Hints
 
 Always type Python code explicitly:
 
@@ -212,13 +275,13 @@ def find_active(users: list[User]) -> list[User]:
     return result
 ```
 
-### 1.10 Pydantic for Schemas and Validation
+### 1.12 Pydantic for Schemas and Validation
 
 Use [Pydantic](https://docs.pydantic.dev/) v2 wherever data **crosses a boundary** and must be checked before the code trusts it.
 
 **Where Pydantic is mandatory**
 
-- **Settings / configuration:** the loader (§1.6) validates the merged configuration into a frozen Pydantic model at startup. Wrong types, missing keys, or out-of-range values stop the application immediately.
+- **Settings / configuration:** the loader (§1.8) validates the merged configuration into a frozen Pydantic model at startup. Wrong types, missing keys, or out-of-range values stop the application immediately.
 - **External data schemas:** API request/response bodies, files read from disk (JSON, YAML, TOML), messages from queues, webhooks, and LLM outputs are parsed into Pydantic models before entering business logic.
 - **Secrets:** typed as `SecretStr`, so they are never printed in logs, `repr`, or error messages.
 
@@ -276,10 +339,10 @@ Use a Python decorator to add a **cross-cutting concern** (retry, logging, timin
 
 - Only for generic, predictable behavior shared by several functions. Behavior specific to a single function belongs inside that function.
 - Always use `functools.wraps` and type the decorator with `ParamSpec` (`def deco[**P, R](...)`) so signatures stay visible to mypy.
-- Environment-dependent arguments (attempts, delays, thresholds) come from the injected settings: apply the decorator at the entry point (`retry(settings.retry_attempts, ...)(func)`), never with hardcoded values in an `@` line, which runs at import time before the settings are loaded (§1.6).
+- Environment-dependent arguments (attempts, delays, thresholds) come from the injected settings: apply the decorator at the entry point (`retry(settings.retry_attempts, ...)(func)`), never with hardcoded values in an `@` line, which runs at import time before the settings are loaded (§1.8).
 - The decorator is unit-tested on its own with a fake function; decorated business functions are tested without it.
 
-See [`PRINCIPLES_EXAMPLES.md`](PRINCIPLES_EXAMPLES.md#decorators) for a worked example.
+See [`principles_examples.md`](principles_examples.md#decorators) for a worked example.
 
 ---
 
@@ -421,7 +484,7 @@ tests/
 ### 6.0 Scale the workflow to the change
 
 | Change | Workflow |
-|---|---|
+| --- | --- |
 | **New feature** (or a change of user-visible behavior) | The full 9 steps below, with both ⏸ gates (only the action plan gate for a pure library, §0). |
 | **Bug fix** | Short plan (cause, fix, impacted files) ⏸ → a failing regression test reproducing the bug (Red) → fix (Green) → refactor → full suite. The BDD gate applies only if the visible behavior changes. |
 | **Trivial change** (docs, comments, config values, typo, dependency bump) | No gate; `uv run pre-commit run --all-files` must pass. |
@@ -590,15 +653,19 @@ Before delivering any portion of code, verify that:
 - [ ] No undemanded functionality added (YAGNI).
 - [ ] The code is readable without superfluous comments (KISS).
 - [ ] No deep call chains (Demeter).
+- [ ] Behavior is composed from injected collaborators; inheritance is used only for real "is a" relationships, one or two levels deep (§1.6).
+- [ ] Domain code does no I/O and reads no configuration; layers are connected only at the composition root (§1.7).
 - [ ] Dependencies are passed through injection (DIP); only the entry point wires components together.
-- [ ] Functions, attributes, and variables are explicitly typed (§1.9).
-- [ ] Settings and every external data schema are validated through frozen Pydantic models at the boundary; secrets are `SecretStr` (§1.10).
-- [ ] No hardcoded environment-dependent values: functions are parameterized and values come from the configuration files — or, for a pure library, from the caller (§1.6).
+- [ ] Functions, attributes, and variables are explicitly typed (§1.11).
+- [ ] Settings and every external data schema are validated through frozen Pydantic models at the boundary; secrets are `SecretStr` (§1.12).
+- [ ] No hardcoded environment-dependent values: functions are parameterized and values come from the configuration files — or, for a pure library, from the caller (§1.8).
 - [ ] *(Application)* Configuration is read only through the dedicated loader, validated at startup, and works for every environment (`local`, `docker`, `docker_prod`).
 - [ ] No secret is committed in a configuration file.
-- [ ] Logging goes through loguru, configured once at the entry point, with the level taken from the configuration (§1.7).
+- [ ] Logging goes through loguru, configured once at the entry point, with the level taken from the configuration (§1.9).
 - [ ] Errors use the package exception hierarchy; no swallowed exception, no bare `except`.
-- [ ] *(Application)* The project is dockerized once it has a runnable entry point (§1.8).
+- [ ] Error messages say what happened, include the offending value, and tell the reader what to do next (§1.9).
+- [ ] *(Application)* The project is dockerized once it has a runnable entry point: multi-stage build, pinned slim base, `.dockerignore`, non-root user, exec-form command (§1.10).
+- [ ] *(Application)* No secret, model weight, or dataset is stored in any image layer (§1.10).
 - [ ] `uv run pre-commit run --all-files` passes (secrets, lint, format, types, complexity, security, markdown, tests, coverage ≥ 70 %).
 - [ ] The unit test structure follows the mandatory skeleton.
 - [ ] The `tests/units/...`, `tests/integration/...`, `tests/end_to_end/...` (application only) structure mirrors the source code.
@@ -626,6 +693,8 @@ Before delivering any portion of code, verify that:
 - ❌ Hardcode a path, URL, port, threshold, or any environment-dependent value in business logic.
 - ❌ Read configuration files or environment variables outside the dedicated configuration loader.
 - ❌ Commit secrets in configuration files.
+- ❌ Copy secrets, `.env`, model weights, or datasets into a Docker image.
+- ❌ Use a `latest` base image tag, or run a container as root.
 - ❌ Use `print` or configure logging anywhere but the entry point.
 - ❌ Swallow an exception or use a bare `except`.
 - ❌ Bypass the pre-commit hooks (`--no-verify`) or lower their thresholds without the user's agreement.

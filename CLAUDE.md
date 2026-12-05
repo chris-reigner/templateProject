@@ -13,11 +13,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   2. Write E2E BDD scenarios in Gherkin (`Given/When/Then`, happy path + edge/error cases) in `tests/end_to_end/...`, executed with pytest-bdd — wait for validation. Validated scenarios are the contract; don't change them mid-flight without notifying the user.
 - **TDD-first, always.** Red → Green → Refactor. Tests are written *before* production code and run to see them fail. Integration tests are written during development at each junction (never in bulk up front or at the end), and you write the junction's integration test before wiring two components together.
 - **English only** for all code, tests, and docstrings.
-- **Principles:** SOLID, DRY, KISS, YAGNI, Law of Demeter (no `a.b.c.d()` train wrecks; inject dependencies, don't reach through objects). Never add params/methods/abstractions "just in case", never create catch-all multi-responsibility classes.
+- **Principles:** SOLID, DRY, KISS, YAGNI, Law of Demeter (no `a.b.c.d()` train wrecks; inject dependencies, don't reach through objects), composition over inheritance (§1.6), separation of concerns (§1.7: pure domain, I/O at the edges, wired only in `main`). Never add params/methods/abstractions "just in case", never create catch-all multi-responsibility classes.
 - **Layout & test skeleton.** Source code in `src/<package>/` (src layout). The `tests/` tree mirrors source paths (without `src/`) under three roots — `tests/units/`, `tests/integration/`, `tests/end_to_end/`. One test file per source file (`model.py` → `test_model.py`), one test class per production class (`Model` → `TestModel`), method names `test_<method>_<context>_<expected_result>`, and every test method uses explicit `# Given / # When / # Then` blocks. Unit and integration test classes are `unittest.TestCase` classes run by pytest, following the mandatory `setUpClass/tearDownClass/setUp/tearDown` skeleton of §4.1; pytest-bdd step modules are plain functions.
-- **Parameterization & configuration.** No hardcoded environment-dependent values: functions take them as parameters, values live in per-environment config files (`config/base.toml` + `local` / `docker` / `docker_prod`, selected by `APP_ENV`), read only through `src/<package>/settings.py`, which returns a typed, frozen, validated settings object built once in `main` (the composition root) and injected. Secrets come from env vars / `.env`, never from committed config. See §1.6 of the rules.
-- **Logging & errors.** loguru only, configured once at the entry point; master level in `[logging] level`, overridable with `APP_LOG_LEVEL`; JSON logs in `docker_prod`. Package exception hierarchy in `exceptions.py`; no `print`, no bare `except`, no swallowed exception. See §1.7.
-- **Containerization.** No Docker files in the template, but every application is dockerized as soon as it has a runnable entry point (uv multi-stage `Dockerfile` + `compose.yaml`, config selected via `APP_ENV`). See §1.8.
+- **Parameterization & configuration.** No hardcoded environment-dependent values: functions take them as parameters, values live in per-environment config files (`config/base.toml` + `local` / `docker` / `docker_prod`, selected by `APP_ENV`), read only through `src/<package>/settings.py`, which returns a typed, frozen, validated settings object built once in `main` (the composition root) and injected. Secrets come from env vars / `.env`, never from committed config. See §1.8 of the rules.
+- **Logging & errors.** loguru only, configured once at the entry point; master level in `[logging] level`, overridable with `APP_LOG_LEVEL`; JSON logs in `docker_prod`. Package exception hierarchy in `exceptions.py`; no `print`, no bare `except`, no swallowed exception. See §1.9.
+- **Containerization.** No Docker files in the template, but every application is dockerized as soon as it has a runnable entry point (uv multi-stage `Dockerfile` + `.dockerignore` + `compose.yaml`, pinned slim base, non-root user, exec-form command, config selected via `APP_ENV`). No secret, model weight, or dataset in the image: weights are mounted or fetched at runtime, and their location and revision are config values. See §1.10.
 - Run the full review checklist (§7 of the rules) before delivering any code.
 
 ## Git & commits
@@ -33,7 +33,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Quality tooling:** `.pre-commit-config.yaml` is the single source of truth for **which** quality tools run and how they are invoked; per-tool **rule tuning** (Ruff ignores, pytest options, coverage settings, mypy paths) lives in `pyproject.toml`. Don't invoke or configure these tools anywhere else.
 
   | Concern | Tool | Hook id | Base rule |
-  |---|---|---|---|
+  | --- | --- | --- | --- |
   | Secret detection | gitleaks | `gitleaks` | default ruleset |
   | Lint | Ruff | `ruff` | all rules, `--fix`, Google docstrings, targeted ignores in `pyproject.toml` |
   | Format | Ruff | `ruff-format` | — |
@@ -45,7 +45,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   | Coverage | coverage.py (local hook) | `coverage` | **≥ 70 %** (branch coverage) |
 
   `pytest`, `pytest-bdd`, `coverage` and `pre-commit` are dev dependencies (the `pytest` and `coverage` hooks run in the project's uv environment). mypy runs in an isolated environment: add third-party packages/stubs to the hook's `additional_dependencies` when needed.
-- **Configuration:** per-environment config files (`local`, `docker`, `docker_prod`) read through a single loader — see `principles.md` §1.6.
+- **Configuration:** per-environment config files (`local`, `docker`, `docker_prod`) read through a single loader — see `principles.md` §1.8.
 - **CI:** optional. The project must be fully verifiable locally through uv + pre-commit; a CI pipeline, if added, only replays the same commands.
 
 ## Project structure

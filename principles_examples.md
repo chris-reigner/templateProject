@@ -15,7 +15,11 @@ These are teaching snippets: imports and domain classes such as `Order` or `User
 - [KISS — Keep It Simple](#kiss--keep-it-simple)
 - [YAGNI — You Aren't Gonna Need It](#yagni--you-arent-gonna-need-it)
 - [Law of Demeter](#law-of-demeter)
+- [Composition over Inheritance](#composition-over-inheritance)
+- [Separation of Concerns](#separation-of-concerns)
 - [Parameterization & Configuration](#parameterization--configuration)
+- [Error Messages](#error-messages)
+- [Containerization](#containerization)
 - [Decorators](#decorators)
 
 ---
@@ -51,7 +55,7 @@ All of these answer "what do the sales numbers say?", so they change only when t
 The violation starts when methods belong to **different concerns**, each changed by a different person for a different reason:
 
 | Method | Concern | Who asks for a change |
-|---|---|---|
+| --- | --- | --- |
 | `total()` | business calculation | finance: "exclude refunds" |
 | `to_html()` | presentation | design: "use a table" / "add PDF" |
 | `save()` | storage / I/O | ops: "save to S3 instead of disk" |
@@ -247,7 +251,7 @@ class Rectangle:
 **ISP vs SRP:** they look at the problem from opposite sides.
 
 | | SRP | ISP |
-|---|---|---|
+| --- | --- | --- |
 | Point of view | the **class that implements** the code | the **code that uses** the class |
 | Question | "Does this class have one reason to change?" | "Is this caller forced to depend on methods it doesn't use?" |
 | Applies to | the implementation | the interface (the type the caller asks for) |
@@ -654,7 +658,7 @@ settings.api_base_url  # ✅ plain data object (config, DTO), no behavior to hid
 ```
 
 | Train wreck | Encapsulated |
-|---|---|
+| --- | --- |
 | Caller knows the internal structure | Caller knows one method |
 | Rules duplicated in every caller | Rule lives in the object that owns the data |
 | Refactoring breaks distant code | Refactoring stays local |
@@ -662,9 +666,131 @@ settings.api_base_url  # ✅ plain data object (config, DTO), no behavior to hid
 
 ---
 
+## Composition over Inheritance
+
+> Give an object the collaborators it needs ("has a") instead of inheriting behavior from a parent ("is a") (`principles.md` §1.6).
+
+**❌ Bad** — one subclass per combination of format and channel.
+
+```python
+class Report:
+    def build_rows(self) -> list[Row]: ...
+
+
+class PdfReport(Report): ...  # overrides formatting
+
+
+class CsvReport(Report): ...
+
+
+class EmailedPdfReport(PdfReport): ...  # adds sending
+
+
+class EmailedCsvReport(CsvReport): ...
+
+
+class SlackedPdfReport(PdfReport): ...
+
+
+class SlackedCsvReport(CsvReport): ...  # 2 formats × 2 channels = 4 leaf classes
+```
+
+Adding an Excel format means two more classes, and adding Teams means three more. Every child depends on its parent's internals, so a change in `Report` can break all of them (the fragile base class problem).
+
+**✅ Good** — the report *has* a formatter and a sender, injected at construction.
+
+```python
+from typing import Protocol
+
+
+class Formatter(Protocol):
+    def format(self, rows: list[Row]) -> bytes: ...
+
+
+class Sender(Protocol):
+    def send(self, content: bytes) -> None: ...
+
+
+class Report:
+    def __init__(self, formatter: Formatter, sender: Sender) -> None:
+        self._formatter = formatter
+        self._sender = sender
+
+    def publish(self, rows: list[Row]) -> None:
+        self._sender.send(self._formatter.format(rows))
+
+
+# composition root: any combination, with no new class
+Report(PdfFormatter(), EmailSender(settings.smtp_host))
+Report(CsvFormatter(), SlackSender(settings.slack_webhook_url))
+```
+
+| Inheritance | Composition |
+| --- | --- |
+| N × M subclasses | N + M components |
+| Behavior fixed when the class is written | Behavior chosen at the composition root |
+| Child depends on the parent's internals | Components depend only on a `Protocol` |
+| Tests subclass or patch the parent | Tests pass `Mock(spec=Sender)` |
+
+**When inheritance is right:** a real "is a" relationship where the child can replace the parent (Liskov), for example `ConfigurationError(TemplateProjectError)` or a `unittest.TestCase` test class. Keep it to one or two levels.
+
+---
+
+## Separation of Concerns
+
+> Each layer handles one kind of problem: domain, infrastructure, configuration, or presentation (`principles.md` §1.7).
+
+**❌ Bad** — one function mixes four concerns, so none of them can change or be tested on its own.
+
+```python
+def process_orders() -> None:
+    path = os.environ["ORDERS_FILE"]  # configuration
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))  # infrastructure
+    total = sum(row["price"] * row["qty"] for row in rows)  # domain
+    print(f"Total: {total:.2f} €")  # presentation
+```
+
+Testing the total requires a real file and an environment variable and means capturing stdout. Moving from JSON to a database means editing the business logic.
+
+**✅ Good** — each concern in its own place, connected only at the composition root.
+
+```python
+# domain — pure business rule: no I/O, no config, tested with plain objects
+def order_total(orders: list[Order]) -> Decimal:
+    return sum((order.price * order.quantity for order in orders), Decimal(0))
+
+
+# infrastructure — I/O at the edge, parsed into domain models (§1.12)
+def load_orders(path: Path) -> list[Order]:
+    return OrderList.model_validate_json(path.read_text(encoding="utf-8")).root
+
+
+# presentation — formatting only
+def format_total(total: Decimal) -> str:
+    return f"Total: {total:.2f} €"
+
+
+# composition root — the only place that connects the layers (§1.8)
+def main() -> None:
+    settings = load_config(get_environment(os.environ), Path("config"), os.environ)
+    orders = load_orders(settings.orders_file)
+    logger.info(format_total(order_total(orders)))
+```
+
+| Change | Code touched |
+| --- | --- |
+| JSON file → database | `load_orders` only |
+| CLI output → API response | `format_total` only |
+| New discount rule | `order_total` only |
+| Different file per environment | the config file only |
+
+**SRP vs separation of concerns:** SRP gives one class a single reason to change. Separation of concerns decides which *layer* code belongs to, across the whole application.
+
+---
+
 ## Parameterization & Configuration
 
-> No hardcoded environment-dependent values. Config is read only through a dedicated loader that returns a typed, immutable settings object injected at the entry point (`principles.md` §1.6).
+> No hardcoded environment-dependent values. Config is read only through a dedicated loader that returns a typed, immutable settings object injected at the entry point (`principles.md` §1.8).
 
 **❌ Bad** — hardcoded path and threshold, plus a hidden environment read inside business logic.
 
@@ -746,6 +872,228 @@ def main() -> None:
 
 ---
 
+## Error Messages
+
+> A good message says what happened, why, and what to do next, with the offending value in it (`principles.md` §1.9).
+
+**❌ Bad** — two different failures collapsed into one vague message, and the original cause is lost.
+
+```python
+def read_toml(path: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        msg = "Configuration error"
+        raise ConfigurationError(msg)  # no `from`: the real cause disappears
+```
+
+```text
+template_project.exceptions.ConfigurationError: Configuration error
+```
+
+Which file? Is it missing, or is it broken? What should the reader do? The message answers none of these, so the reader has to open the code to find out.
+
+**✅ Good** — one message per condition, each with the path, the reason, and the next step.
+
+```python
+def read_toml(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        msg = (
+            f"Configuration file not found: {path}. "
+            "Create it, or set APP_ENV to an environment that has a file in config/."
+        )
+        raise ConfigurationError(msg) from error
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        msg = f"Invalid TOML in {path}: {error}. Fix the syntax at the reported line."
+        raise ConfigurationError(msg) from error
+```
+
+```text
+template_project.exceptions.ConfigurationError: Configuration file not found:
+config/staging.toml. Create it, or set APP_ENV to an environment that has a file in config/.
+```
+
+**Anatomy of the good message:**
+
+| Part | In the example |
+| --- | --- |
+| **What happened** | `Configuration file not found` |
+| **The offending value** | `config/staging.toml` |
+| **Why** (when it helps) | `Invalid TOML ...: {error}` repeats the parser's line and column |
+| **What to do next** | `Create it, or set APP_ENV to ...` |
+| **The cause, kept** | `from error`: the original traceback is still printed below |
+
+**Quick test:** could someone fix the problem from the message alone, without opening the code? If not, the message is missing the value, the reason, or the next step.
+
+---
+
+## Containerization
+
+> Lean, fast to build, secure, operable, and never carrying model weights or secrets (`principles.md` §1.10).
+
+**❌ Bad** — one stage, everything copied, secrets and weights baked in.
+
+```dockerfile
+# unpinned, full image (~1 GB)
+FROM python:latest
+WORKDIR /app
+# code first: every change reinstalls everything; also copies .git, .env, models/
+COPY . .
+# not frozen to the lock, installs dev tools, leaves the cache and uv in the image
+RUN pip install uv && uv sync
+# secret readable by anyone with the image (docker history)
+ENV MODEL_REGISTRY_TOKEN=s3cr3t
+# gigabytes of weights: every rebuild, push, and pull carries them
+COPY models/ /app/models/
+# shell form: the shell is PID 1, SIGTERM never reaches the app; runs as root
+CMD uv run template-project
+```
+
+**✅ Good** — multi-stage build with uv, dependency layer cached, non-root runtime, no secret or weight inside.
+
+```dockerfile
+# syntax=docker/dockerfile:1
+
+# ---- build stage: dependencies and project into /app/.venv ----
+# pin an exact tag (+ @sha256 digest) in production
+FROM python:3.13-slim AS builder
+# pinned uv binary, present in the build stage only
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /bin/uv
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0
+WORKDIR /app
+
+# 1. dependencies only: this layer is reused as long as uv.lock does not change
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=bind,source=uv.lock,target=uv.lock \
+    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    uv sync --frozen --no-dev --no-install-project
+
+# 2. the project itself (filtered by .dockerignore)
+COPY . /app
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable
+
+# ---- runtime stage: only what is needed to run ----
+FROM python:3.13-slim AS runtime
+RUN groupadd --system app && useradd --system --gid app --no-create-home app
+WORKDIR /app
+
+# files stay owned by root: the app user can read them but not modify them
+COPY --from=builder /app/.venv /app/.venv
+COPY config/ /app/config/
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    APP_ENV=docker_prod
+
+USER app
+# exec form: the app is PID 1 and receives SIGTERM
+CMD ["template-project"]
+```
+
+`.dockerignore` — keeps the build context small and secrets out:
+
+```text
+.git
+.venv
+**/__pycache__
+.*_cache
+.coverage
+.env
+tests/
+data/
+models/
+*.md
+!README.md
+```
+
+`README.md` stays in the context because `pyproject.toml` declares it as the package readme, which the build needs.
+
+`compose.yaml` — one image, environment chosen at runtime, secrets injected:
+
+```yaml
+services:
+  app:
+    build: .
+    image: template-project:${APP_VERSION:-dev}
+    environment:
+      APP_ENV: docker_prod     # selects config/docker_prod.toml
+    env_file: .env             # runtime secrets, never baked into the image
+    init: true                 # forwards signals and reaps zombie processes
+    read_only: true            # the container filesystem is immutable
+```
+
+| | ❌ Bad | ✅ Good |
+| --- | --- | --- |
+| **Size** | full base + dev tools + cache + weights | slim base + runtime `.venv` only |
+| **Rebuild after a code change** | reinstalls every dependency | reuses the dependency layer |
+| **Secrets** | readable in the image history | injected at runtime |
+| **User** | root | unprivileged `app`, read-only code |
+| **Stop** | killed after the timeout | clean shutdown on SIGTERM |
+
+### ML variant: weights outside the image
+
+The image is the same as above: only the framework and the code. The weights are a pinned, read-only volume, and their location is configuration.
+
+```toml
+# config/docker_prod.toml
+[model]
+dir = "/models/sentiment"
+revision = "3f2a9c1"   # pinned: verified at startup, like uv.lock for code
+```
+
+```yaml
+# compose.yaml
+services:
+  inference:
+    build: .
+    environment:
+      APP_ENV: docker_prod
+    secrets: [model_registry_token]  # only if the service must fetch from a registry
+    volumes:
+      - models:/models:ro            # pre-populated, mounted read-only
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')"]
+      interval: 30s
+      start_period: 300s             # grace period while the model loads
+
+volumes:
+  models:
+    external: true                   # populated once, shared by every replica
+
+secrets:
+  model_registry_token:
+    environment: MODEL_REGISTRY_TOKEN
+```
+
+No GPU in production? Install the CPU-only build of the framework through an explicit uv index scoped to it (here PyTorch); the image is several times smaller:
+
+```toml
+# pyproject.toml
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true            # used only for the packages mapped below
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+```
+
+**Why weights stay out:**
+
+- **Build and deploy speed.** A code fix rebuilds and pushes megabytes, not gigabytes.
+- **Independent versions.** A new model is a config change; a code fix doesn't ship a new model by accident.
+- **Cold starts and replicas.** Every replica mounts the same weights instead of pulling a huge image.
+
+---
+
 ## Decorators
 
 > A decorator wraps a function to add behavior around it without touching its code (`principles.md` §2.1).
@@ -817,7 +1165,7 @@ def fetch_orders(base_url: str, user_id: int) -> list[dict]:
     return requests.get(f"{base_url}/orders?user={user_id}", timeout=5).json()
 ```
 
-Environment-dependent settings (attempts, delay) come from configuration, so the decorator is applied **at the entry point**, not with `@retry(attempts=3, ...)` above the definition. A `@` line runs at import time, before the settings are loaded, which would force hardcoded values (§1.6).
+Environment-dependent settings (attempts, delay) come from configuration, so the decorator is applied **at the entry point**, not with `@retry(attempts=3, ...)` above the definition. A `@` line runs at import time, before the settings are loaded, which would force hardcoded values (§1.8).
 
 ```python
 def main() -> None:

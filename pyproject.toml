@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "loguru>=0.7.3",
+    "pre-commit>=4.6.2",
 ]
 
 [project.scripts]

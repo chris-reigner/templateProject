@@ -455,6 +455,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "loguru" },
+    { name = "pre-commit" },
 ]
 
 [package.dev-dependencies]
@@ -466,7 +467,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "loguru", specifier = ">=0.7.3" }]
+requires-dist = [
+    { name = "loguru", specifier = ">=0.7.3" },
+    { name = "pre-commit", specifier = ">=4.6.2" },
+]
 
 [package.metadata.requires-dev]
 dev = [
